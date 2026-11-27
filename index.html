@@ -1,0 +1,441 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+    <title>CIF and PDB viewer</title>
+    <style>
+        :root {
+            --bg: #f4f5f7;
+            --surface: #ffffff;
+            --text: #1c2026;
+            --muted: #5f6773;
+            --line: #d9dce1;
+            --accent: #2f5d9e;
+            --accent-text: #ffffff;
+            --vbg: #ffffff;
+            --err: #b3261e;
+            box-sizing: border-box;
+            padding-top: env(safe-area-inset-top, 0px);
+            padding-bottom: env(safe-area-inset-bottom, 0px);
+        }
+        
+        @media (prefers-color-scheme: dark) {
+            :root:not([data-theme="light"]) {
+              --bg: #14171b;
+              --surface: #1c2025;
+              --text: #e6e8eb;
+              --muted: #9aa3ae;
+              --line: #2e343b;
+              --accent: #7aa7e6;
+              --accent-text: #10141a;
+              --vbg: #0f1215;
+              --err: #f2b8b5;
+            }
+        }
+        
+        :root[data-theme="dark"] {
+            --bg: #14171b;
+            --surface: #1c2025;
+            --text: #e6e8eb;
+            --muted: #9aa3ae;
+            --line: #2e343b;
+            --accent: #7aa7e6;
+            --accent-text: #10141a;
+            --vbg: #0f1215;
+            --err: #f2b8b5;
+        }
+        
+        html { 
+          scroll-padding-top: env(safe-area-inset-top, 0px); 
+        }
+        
+        * { 
+          box-sizing: border-box; 
+        }
+        
+        body {
+            margin: 0;
+            background: var(--bg);
+            color: var(--text);
+            font: 14px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+        }
+        
+        .app { 
+            padding: 16px; 
+            max-width: 1800px; 
+            margin: 0 auto; 
+        }
+        
+        header { 
+            display: flex; 
+            align-items: center; 
+            justify-content: space-between; 
+            gap: 12px; 
+            margin-bottom: 12px; 
+            flex-wrap: wrap; 
+        }
+        
+        h1 { font-size: 18px; font-weight: 600; margin: 0; }
+        main { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+        @media (max-width: 820px) { main { grid-template-columns: 1fr; } }
+        .panel { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; overflow: hidden; display: flex; flex-direction: column; min-width: 0; }
+        .bar { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+        .bar h2 { font-size: 14px; font-weight: 600; margin: 0; min-width: 34px; }
+        .fname { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; min-width: 80px; }
+        .btn, button, select {
+          font: inherit;
+          color: var(--text);
+          background: var(--surface);
+          border: 1px solid var(--line);
+          border-radius: 6px;
+          padding: 5px 10px;
+          cursor: pointer;
+        }
+        .btn.primary { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
+        .btn input { display: none; }
+        label.chk { display: inline-flex; align-items: center; gap: 5px; color: var(--muted); cursor: pointer; }
+        .view { position: relative; height: clamp(320px, 68vh, 900px); background: var(--vbg); }
+        .canvas { position: absolute; inset: 0; }
+        .empty {
+          position: absolute;
+          inset: 0;
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          text-align: center;
+          padding: 20px;
+          color: var(--muted);
+          background: none;
+          border: 0;
+          border-radius: 0;
+          font-size: 15px;
+          z-index: 2;
+        }
+        .empty[hidden] { display: none; }
+        .panel.drag .view { outline: 2px dashed var(--accent); outline-offset: -8px; }
+        .info { padding: 8px 12px; border-top: 1px solid var(--line); color: var(--muted); min-height: 36px; }
+        .info.error { color: var(--err); }
+    </style>
+</head>
+
+<body>
+    <div class="app">
+        <header>
+            <h1>CIF and PDB viewer</h1>
+            <label class="chk">
+                <input type="checkbox" id="sync"> Sync rotation and zoom</label>
+        </header>
+        <main id="panels"></main>
+    </div>
+    <script src="https://cdn.jsdelivr.net/npm/3dmol@2.4.2/build/3Dmol-min.js"></script>
+    <script>
+        const STYLES = [
+          ["cartoon", "Cartoon"],
+          ["ribbon", "Ribbon"],
+          ["trace", "Straw (backbone trace)"],
+          ["sticks", "Sticks"],
+          ["ballstick", "Ball and stick"],
+          ["lines", "Lines"],
+          ["spheres", "Spheres"],
+          ["surface", "Surface"]
+        ];
+        const COLORS = [
+          ["spectrum", "Rainbow"],
+          ["chain", "By chain"],
+          ["ssJmol", "Secondary structure"],
+          ["Jmol", "By element"],
+          ["single", "Single color"]
+        ];
+        const BUILD = {
+          cartoon: co => ({ cartoon: { ...co } }),
+          ribbon: co => ({ cartoon: { ribbon: true, thickness: 0.5, ...co } }),
+          trace: co => ({ cartoon: { style: "trace", ...co } }),
+          sticks: co => ({ stick: { radius: 0.15, ...co } }),
+          ballstick: co => ({ stick: { radius: 0.12, ...co }, sphere: { scale: 0.25, ...co } }),
+          lines: co => ({ line: { ...co } }),
+          spheres: co => ({ sphere: { ...co } })
+        };
+        const WATER = ["HOH", "WAT", "H2O", "DOD"];
+        
+        function colorOpt(value, surface) {
+          if (value === "single") return { color: "#4f7cac" };
+          if (value === "spectrum") return surface ? { colorscheme: "chain" } : { color: "spectrum" };
+          return { colorscheme: value };
+        }
+        
+        function option(pair, selected) {
+          return `<option value="${pair[0]}"${pair[0] === selected ? " selected" : ""}>${pair[1]}</option>`;
+        }
+        
+        function bgColor() {
+          return getComputedStyle(document.documentElement).getPropertyValue("--vbg").trim() || "#ffffff";
+        }
+        
+        const CIF_TOKEN = /'[^']*'|"[^"]*"|\S+/g;
+        
+        function splitModels(text, fmt) {
+          const lines = text.split(/\r?\n/);
+          const single = { count: 1, get: () => text };
+          if (fmt === "pdb") {
+            const starts = [];
+            const ends = [];
+            lines.forEach((l, i) => {
+              if (l.startsWith("MODEL")) starts.push(i);
+              else if (l.startsWith("ENDMDL")) ends.push(i);
+            });
+            if (starts.length < 2 || ends.length < starts.length) return single;
+            const pre = lines.slice(0, starts[0]);
+            const post = lines.slice(ends[ends.length - 1] + 1);
+            return { count: starts.length, get: i => pre.concat(lines.slice(starts[i], ends[i] + 1), post).join("\n") };
+          }
+          let hs = -1;
+          let he = -1;
+          let col = -1;
+          for (let i = 0; i < lines.length; i++) {
+            const l = lines[i];
+            if (l.startsWith("_atom_site.")) {
+              if (hs < 0) hs = i;
+              he = i;
+              if (l.trim().toLowerCase() === "_atom_site.pdbx_pdb_model_num") col = i - hs;
+            } else if (hs >= 0) break;
+          }
+          if (col < 0) return single;
+          const ncols = he - hs + 1;
+          const ds = he + 1;
+          let de = ds;
+          while (de < lines.length && !/^(#|loop_|_|data_)/.test(lines[de])) de++;
+          const groups = new Map();
+          for (let i = ds; i < de; i++) {
+            if (!lines[i].trim()) continue;
+            const t = lines[i].match(CIF_TOKEN);
+            if (!t || t.length !== ncols) return single;
+            if (!groups.has(t[col])) groups.set(t[col], []);
+            groups.get(t[col]).push(lines[i]);
+          }
+          if (groups.size < 2) return single;
+          const keys = Array.from(groups.keys());
+          const pre = lines.slice(0, ds);
+          const post = lines.slice(de);
+          return { count: keys.length, get: i => pre.concat(groups.get(keys[i]), post).join("\n") };
+        }
+        
+        function makePanel(title, defaultFormat, hint) {
+          const root = document.createElement("section");
+          root.className = "panel";
+          root.innerHTML = `
+            <div class="bar">
+              <h2>${title}</h2>
+              <label class="btn primary">Choose file<input type="file" accept=".cif,.mmcif,.pdb,.ent"></label>
+              <span class="fname">No file loaded</span>
+            </div>
+            <div class="bar">
+              <select class="style" title="Representation">${STYLES.map(s => option(s, "cartoon")).join("")}</select>
+              <select class="color" title="Color">${COLORS.map(c => option(c, "spectrum")).join("")}</select>
+              <select class="model" title="Model" hidden></select>
+              <label class="chk"><input type="checkbox" class="hyd" checked> H atoms</label>
+              <label class="chk"><input type="checkbox" class="lig" checked> Ligands</label>
+              <label class="chk"><input type="checkbox" class="wat"> Water</label>
+              <label class="chk"><input type="checkbox" class="spin"> Spin</label>
+              <button type="button" class="reset">Reset view</button>
+            </div>
+            <div class="view">
+              <div class="canvas"></div>
+              <button type="button" class="empty">${hint}</button>
+            </div>
+            <div class="info"></div>`;
+          const q = s => root.querySelector(s);
+          const el = { file: q("input[type=file]"), name: q(".fname"), style: q(".style"), color: q(".color"), model: q(".model"), hyd: q(".hyd"), lig: q(".lig"), wat: q(".wat"), spin: q(".spin"), reset: q(".reset"), canvas: q(".canvas"), empty: q(".empty"), info: q(".info") };
+          let viewer = null;
+          let model = null;
+          let onView = null;
+          let source = null;
+        
+          function setInfo(text, isError) {
+            el.info.textContent = text;
+            el.info.classList.toggle("error", !!isError);
+          }
+        
+          function apply() {
+            if (!viewer || !model) return;
+            const mode = el.style.value;
+            viewer.removeAllSurfaces();
+            viewer.setStyle({}, {});
+            const poly = model.selectedAtoms({ hetflag: false }).length > 0;
+            const main = poly ? { hetflag: false } : {};
+            if (mode === "surface") viewer.addSurface($3Dmol.SurfaceType.VDW, { opacity: 0.92, ...colorOpt(el.color.value, true) }, main);
+            else viewer.setStyle(main, BUILD[mode](colorOpt(el.color.value, false)));
+            if (poly && el.lig.checked) viewer.setStyle({ hetflag: true }, { stick: { radius: 0.15, colorscheme: "Jmol" } });
+            viewer.setStyle({ resn: WATER }, el.wat.checked ? { sphere: { radius: 0.3, colorscheme: "Jmol" } } : {});
+            if (!el.hyd.checked) viewer.setStyle({ elem: "H" }, {});
+            viewer.render();
+          }
+        
+          function summarize() {
+            const atoms = model.selectedAtoms({});
+            const chains = new Set();
+            const residues = new Set();
+            atoms.forEach(a => {
+              chains.add(a.chain);
+              if (!a.hetflag) residues.add(a.chain + ":" + a.resi + (a.inscode || ""));
+            });
+            const parts = [atoms.length.toLocaleString() + " atoms"];
+            if (residues.size) parts.push(residues.size.toLocaleString() + " residues");
+            parts.push("chains " + Array.from(chains).join(" "));
+            if (source && source.models.count > 1) parts.push("model " + (Number(el.model.value) + 1) + " of " + source.models.count);
+            setInfo(parts.join(", "));
+          }
+        
+          function show(i) {
+            viewer.removeAllModels();
+            viewer.removeAllSurfaces();
+            model = viewer.addModel(source.models.get(i), source.fmt, { keepH: true });
+            if (!model.selectedAtoms({}).length) throw new Error("No atoms found in this file");
+            apply();
+            summarize();
+          }
+        
+          function formatFor(name) {
+            const ext = name.split(".").pop().toLowerCase();
+            if (ext === "cif" || ext === "mmcif") return "cif";
+            if (ext === "pdb" || ext === "ent") return "pdb";
+            return defaultFormat;
+          }
+        
+          function load(file) {
+            if (!file || !viewer) return;
+            const reader = new FileReader();
+            reader.onerror = () => setInfo("Could not read the file", true);
+            reader.onload = () => {
+              try {
+                viewer.removeAllModels();
+                viewer.removeAllSurfaces();
+                const fmt = formatFor(file.name);
+                const models = splitModels(String(reader.result), fmt);
+                source = { fmt, models };
+                el.model.innerHTML = Array.from({ length: models.count }, (_, i) => `<option value="${i}">Model ${i + 1}</option>`).join("");
+                el.model.hidden = models.count < 2;
+                el.name.textContent = file.name;
+                show(0);
+                el.empty.hidden = true;
+                viewer.zoomTo();
+                viewer.render();
+                if (onView) onView(viewer.getView());
+              } catch (e) {
+                model = null;
+                viewer.removeAllModels();
+                viewer.render();
+                el.name.textContent = file.name;
+                el.empty.hidden = false;
+                setInfo(e.message || "Could not parse the file", true);
+              }
+            };
+            reader.readAsText(file);
+          }
+        
+          try {
+            viewer = $3Dmol.createViewer(el.canvas, { backgroundColor: bgColor() });
+          } catch (e) {
+            setInfo("3D view is not available: " + e.message, true);
+          }
+        
+          el.file.addEventListener("change", () => {
+            load(el.file.files[0]);
+            el.file.value = "";
+          });
+          el.empty.addEventListener("click", () => el.file.click());
+          [el.style, el.color, el.lig, el.wat, el.hyd].forEach(c => c.addEventListener("change", apply));
+          el.model.addEventListener("change", () => {
+            try {
+              show(Number(el.model.value));
+            } catch (e) {
+              setInfo(e.message, true);
+            }
+          });
+          el.spin.addEventListener("change", () => viewer && viewer.spin(el.spin.checked ? "y" : false));
+          el.reset.addEventListener("click", () => {
+            if (!viewer) return;
+            viewer.zoomTo();
+            viewer.render();
+          });
+          root.addEventListener("dragover", e => {
+            e.preventDefault();
+            root.classList.add("drag");
+          });
+          root.addEventListener("dragleave", e => {
+            if (!root.contains(e.relatedTarget)) root.classList.remove("drag");
+          });
+          root.addEventListener("drop", e => {
+            e.preventDefault();
+            root.classList.remove("drag");
+            load(e.dataTransfer.files[0]);
+          });
+        
+          return {
+            root,
+            hasModel: () => !!model,
+            getView: () => (viewer ? viewer.getView() : null),
+            setView: v => {
+              if (viewer && model) viewer.setView(v);
+            },
+            watch: fn => {
+              onView = fn;
+              if (viewer) viewer.setViewChangeCallback(fn);
+            },
+            refreshBackground: () => {
+              if (!viewer) return;
+              viewer.setBackgroundColor(bgColor());
+              viewer.render();
+            },
+            resize: () => {
+              if (!viewer) return;
+              viewer.resize();
+              viewer.render();
+            }
+          };
+        }
+        
+        const left = makePanel("CIF", "cif", "Drop a .cif file here or click to choose one");
+        const right = makePanel("PDB", "pdb", "Drop a .pdb file here or click to choose one");
+        const host = document.getElementById("panels");
+        host.appendChild(left.root);
+        host.appendChild(right.root);
+        
+        const syncBox = document.getElementById("sync");
+        let locked = false;
+        
+        function link(from, to) {
+            from.watch(view => {
+                if (!syncBox.checked || locked || !to.hasModel()) return;
+                  locked = true;
+                  try {
+                      to.setView(view);
+                  } finally {
+                      locked = false;
+              }
+            });
+        }
+        
+        link(left, right);
+        link(right, left);
+        
+        syncBox.addEventListener("change", () => {
+            if (!syncBox.checked) return;
+            const v = left.hasModel() ? left.getView() : null;
+            if (v) right.setView(v);
+        });
+        
+        window.addEventListener("resize", () => {
+            left.resize();
+            right.resize();
+        });
+        
+        window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => {
+            left.refreshBackground();
+            right.refreshBackground();
+        });
+    </script>
+</body>
+
+</html>
